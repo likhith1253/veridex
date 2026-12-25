@@ -23,7 +23,7 @@ class RazorpayAdapter:
     """Adapter transforming Razorpay payment & settlement events into Sentinel transactions."""
 
     def __init__(self, webhook_secret: Optional[str] = None):
-        self.webhook_secret = webhook_secret or "rzp_test_secret_sentinel"
+        self.webhook_secret = webhook_secret or ""  # no secret: every signature is rejected
 
     def verify_webhook_signature(self, raw_body: bytes, signature: str) -> bool:
         """Verify HMAC-SHA256 signature from Razorpay webhook headers."""
