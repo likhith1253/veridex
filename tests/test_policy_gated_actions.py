@@ -1,4 +1,6 @@
+import asyncio
 import os
+import uuid
 from decimal import Decimal
 import pytest
 import pytest_asyncio
@@ -18,6 +20,7 @@ from app.database.models import (
 from app.database.models.finance_action import ActionLifecycleState, FinanceActionType
 from app.database.session import DATABASE_URL, create_app_engine
 from app.database.utils import utcnow
+from app.services.finance_action_service import FinanceActionService
 
 
 @pytest.fixture
@@ -396,3 +399,105 @@ async def test_recommend_action_links_to_entitys_own_run_not_an_arbitrary_run(te
     assert rec_res.status_code == 201, rec_res.text
     assert rec_res.json()["run_id"] == other_run.id
 
+
+async def _recommend(client, headers, entity_id, amount, action_type="POST_ADJUSTMENT"):
+    res = await client.post(
+        "/api/v1/actions/recommend",
+        json={
+            "entity_type": "transaction",
+            "entity_id": entity_id,
+            "action_type": action_type,
+            "amount": amount,
+            "recommended_by": "ai_investigation",
+            "recommendation_reason": f"Post {amount}",
+        },
+        headers=headers,
+    )
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+async def _approve(client, headers, action_id):
+    res = await client.post(
+        f"/api/v1/actions/{action_id}/approve",
+        json={"actor": "senior_controller_raj", "reason": "Checked"},
+        headers=headers,
+    )
+    assert res.status_code == 200, res.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [{"amount": "5000.00"}, {"amount": "1.00", "action_type": "WRITE_OFF"}])
+async def test_changing_an_approved_action_requires_new_approval(test_ctx, auth_headers, change):
+    client, session = test_ctx
+    entity_id = f"txn_{uuid.uuid4().hex}"
+    action_id = (await _recommend(client, auth_headers, entity_id, "1.00"))["id"]
+    await _approve(client, auth_headers, action_id)
+
+    revised = await _recommend(client, auth_headers, entity_id, **change)
+    assert revised["id"] == action_id
+    assert revised["state"] == "PENDING_APPROVAL"
+    assert revised["approved_by"] is None
+    assert revised["action_type"] == change.get("action_type", "POST_ADJUSTMENT")
+
+    execute = f"/api/v1/actions/{action_id}/execute"
+    res = await client.post(execute, json={"actor": "finance_operator_priya"}, headers=auth_headers)
+    assert res.status_code == 403
+
+    events = (
+        await session.execute(select(AuditEventORM).where(AuditEventORM.event_type == "ACTION_REVISED"))
+    ).scalars().all()
+    logged = [str(e.meta_data) for e in events if action_id in str(e.meta_data)]
+    assert len(logged) == 1 and "senior_controller_raj" in logged[0]
+
+    await _approve(client, auth_headers, action_id)
+    res = await client.post(execute, json={"actor": "finance_operator_priya"}, headers=auth_headers)
+    assert res.status_code == 200 and res.json()["state"] == "EXECUTED"
+
+
+@pytest.mark.asyncio
+async def test_repeating_an_approved_recommendation_keeps_the_approval(test_ctx, auth_headers):
+    client, _ = test_ctx
+    entity_id = f"txn_{uuid.uuid4().hex}"
+    action_id = (await _recommend(client, auth_headers, entity_id, "1.00"))["id"]
+    await _approve(client, auth_headers, action_id)
+
+    repeated = await _recommend(client, auth_headers, entity_id, "1.00")
+    assert (repeated["id"], repeated["state"]) == (action_id, "APPROVED")
+    assert repeated["approved_by"] == "senior_controller_raj"
+
+
+@pytest.mark.asyncio
+async def test_amount_cannot_change_while_an_approval_is_in_progress(test_ctx, auth_headers):
+    client, _ = test_ctx
+    entity_id = f"txn_{uuid.uuid4().hex}"
+    action_id = (await _recommend(client, auth_headers, entity_id, "1.00"))["id"]
+
+    engine = create_app_engine(DATABASE_URL, echo=False)
+    sessions = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    try:
+        async with sessions() as approving, sessions() as revising:
+            service = FinanceActionService(approving)
+            real_create, revision = service.audit_repo.create, None
+
+            async def create_while_revising(event):
+                # The approval is written but not committed; revise the amount now.
+                nonlocal revision
+                revision = asyncio.create_task(
+                    FinanceActionService(revising).recommend_action(
+                        "transaction", entity_id, FinanceActionType.POST_ADJUSTMENT,
+                        Decimal("5000.00"), "INR", "ai_investigation", "Post 5000",
+                    )
+                )
+                await asyncio.sleep(0.5)
+                return await real_create(event)
+
+            service.audit_repo.create = create_while_revising
+            await service.approve_action(action_id, "senior_controller_raj", "Checked 1.00")
+            await asyncio.wait_for(revision, 10)
+        async with sessions() as check:
+            action = await check.get(FinanceActionORM, action_id)
+            assert action.amount == Decimal("5000.00")
+            assert action.state == "PENDING_APPROVAL"
+    finally:
+        await engine.dispose()
