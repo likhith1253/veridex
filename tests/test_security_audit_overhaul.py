@@ -9,6 +9,7 @@ from httpx import ASGITransport, AsyncClient
 from app.api.main import create_app
 from app.integrations.razorpay.config import RazorpayConfig
 from app.integrations.razorpay.webhooks import RazorpayWebhookHandler
+from app.integrations.razorpay_adapter import RazorpayAdapter
 
 BODY = json.dumps({"event": "payment.captured", "payload": {}}).encode()
 
@@ -35,6 +36,12 @@ def test_webhook_only_accepts_configured_secret():
     assert not handler.verify_signature(BODY, None)
     assert not handler.verify_signature(BODY, "")
     assert not handler.verify_signature(BODY + b" ", _sig("s3cret-for-test"))
+
+
+def test_adapter_rejects_when_no_secret_configured():
+    adapter = RazorpayAdapter()
+    assert not adapter.verify_webhook_signature(BODY, _sig("rzp_test_secret_sentinel"))
+    assert not adapter.verify_webhook_signature(BODY, _sig(""))
 
 
 @pytest.mark.asyncio

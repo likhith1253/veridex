@@ -18,7 +18,7 @@ The app is single-tenant, so there is no per-user object ownership to check (no 
 
 | # | Severity | Finding | Status |
 |---|---|---|---|
-| 1 | Critical | `RazorpayWebhookHandler.verify_signature` accepted HMACs made with hardcoded fallback secrets (`rzp_test_secret_sentinel`, `your_webhook_secret`) in addition to the configured one, so anyone reading the source could forge webhook events (including against the public webhook route). | Fixed: only the configured secret is accepted; with none configured every webhook is rejected. Tests set an explicit test secret. |
+| 1 | Critical | `RazorpayWebhookHandler.verify_signature` accepted HMACs made with hardcoded fallback secrets (`rzp_test_secret_sentinel`, `your_webhook_secret`) in addition to the configured one, so anyone reading the source could forge webhook events (including against the public webhook route). | Fixed: only the configured secret is accepted; with none configured every webhook is rejected. `app/integrations/razorpay_adapter.py` (used only by tests) no longer has a default secret either. Tests set an explicit test secret. |
 | 2 | High | `POST /api/v1/integrations/razorpay/webhook` skipped signature verification entirely when the `X-Razorpay-Signature` header was absent. | Fixed: signature is mandatory. |
 | 3 | High | API auth failed open: with no key env var set (e.g. a misconfigured deploy) every protected route was public. | Fixed: with `ENVIRONMENT=production` and no key, protected routes return 503. Dev/test remain open for convenience. **Deploy note:** production must set `SENTINEL_API_KEY` (or `VERIDEX_API_KEY`) before this ships. |
 | 4 | Medium | CORS used `allow_origins=["*"]` with credentials, and the 500 handler reflected any `Origin` with `Allow-Credentials: true`. `ALLOWED_ORIGINS` was documented but never read. | Fixed: origins come from `ALLOWED_ORIGINS` (default localhost dev origins), credentials disabled, methods and headers restricted, 500 handler only echoes allowed origins. |
@@ -33,7 +33,6 @@ The app is single-tenant, so there is no per-user object ownership to check (no 
 - **Approver identity is client-supplied** (`actor`, `recommended_by` fields): the audit trail records what the caller claims.
 - **No rate limiting** in the app; webhook route is unauthenticated apart from HMAC. Use platform-level limits (Render/Vercel/Cloudflare).
 - **Dependency advisories not upgraded** (pip-audit): `langgraph` 0.2.45, `langgraph-checkpoint`, `langgraph-sdk`, `langchain-core` need a major version jump that was not verified; `pytest` (dev only). npm audit: 5 high findings remain, all in the ESLint toolchain (`eslint-config-next` chain), dev-only; the suggested "fix" is a downgrade. Upgraded in this pass: `fastapi` 0.115.0 to 0.159.0 (starlette 0.38.6 to 1.9.0, 14 advisories), `python-dotenv`, `uvicorn`, `next` 16.3.4 to 16.4.2 (critical advisory, and the older version could not build against current Google Fonts).
-- `app/integrations/razorpay_adapter.py` still has a default test webhook secret; it is not used by the application (only by a unit test).
 - `/docs` and `/openapi.json` are public on the backend.
 
 ## Credentials
