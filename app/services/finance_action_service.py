@@ -123,13 +123,54 @@ class FinanceActionService:
                 ]),
             )
         )
-        existing_res = await self.session.execute(existing_stmt)
+        existing_res = await self.session.execute(existing_stmt.with_for_update())
         existing_action = existing_res.scalars().first()
         if existing_action:
-            existing_action.amount = amount
+            new_type = action_type.value if hasattr(action_type, "value") else str(action_type)
+            terms_changed = (
+                existing_action.amount != amount
+                or existing_action.action_type != new_type
+                or existing_action.currency != currency
+            )
+            if not terms_changed and existing_action.state == ActionLifecycleState.APPROVED.value:
+                return existing_action
+
+            if terms_changed:
+                # An approval covers exact terms, so changed terms need a new one.
+                revision = {
+                    "action_id": existing_action.id,
+                    "previous_state": existing_action.state,
+                    "previous_approved_by": existing_action.approved_by,
+                    "previous_amount": str(existing_action.amount),
+                    "previous_action_type": existing_action.action_type,
+                    "previous_currency": existing_action.currency,
+                    "amount": str(amount),
+                    "action_type": new_type,
+                    "currency": currency,
+                    "revised_by": recommended_by,
+                    "reason": recommendation_reason,
+                }
+                existing_action.amount = amount
+                existing_action.action_type = new_type
+                existing_action.currency = currency
+                existing_action.state = ActionLifecycleState.PENDING_APPROVAL.value
+                existing_action.approved_by = None
+                existing_action.decision_reason = None
             existing_action.recommendation_reason = recommendation_reason
             existing_action.evidence = evidence or existing_action.evidence
-            existing_action.updated_at = utcnow()
+            existing_action.updated_at = now
+            await self.session.flush()
+
+            if terms_changed:
+                await self.audit_repo.create(
+                    AuditDomain(
+                        run_id=existing_action.run_id,
+                        transaction_id=None,
+                        stage="FINANCE_ACTION",
+                        event="ACTION_REVISED",
+                        evidence=revision,
+                    )
+                )
             await self.session.commit()
             return existing_action
 
@@ -190,7 +231,7 @@ class FinanceActionService:
                 "AI cannot independently approve financial actions; explicit human authorization is required."
             )
 
-        stmt = select(FinanceActionORM).where(FinanceActionORM.id == action_id)
+        stmt = select(FinanceActionORM).where(FinanceActionORM.id == action_id).with_for_update()
         res = await self.session.execute(stmt)
         action = res.scalar_one_or_none()
         if not action:
@@ -245,7 +286,7 @@ class FinanceActionService:
                 "AI cannot independently reject financial actions; human authorization is required."
             )
 
-        stmt = select(FinanceActionORM).where(FinanceActionORM.id == action_id)
+        stmt = select(FinanceActionORM).where(FinanceActionORM.id == action_id).with_for_update()
         res = await self.session.execute(stmt)
         action = res.scalar_one_or_none()
         if not action:
@@ -302,7 +343,7 @@ class FinanceActionService:
                 "AI cannot independently execute a financial action; human execution is required."
             )
 
-        stmt = select(FinanceActionORM).where(FinanceActionORM.id == action_id)
+        stmt = select(FinanceActionORM).where(FinanceActionORM.id == action_id).with_for_update()
         res = await self.session.execute(stmt)
         action = res.scalar_one_or_none()
         if not action:
