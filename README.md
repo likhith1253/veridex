@@ -183,7 +183,7 @@ pip install -r requirements-dev.txt
 export DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/sentinel
 python -m pytest tests/ -q
 ```
-483 tests across 54 modules, run on every push via GitHub Actions (badge above, with a PostgreSQL 16 service container). The suite never runs against the configured database: it derives and creates a separate `*_test` database (or uses `TEST_DATABASE_URL`). `tests/test_security_audit_overhaul.py` covers webhook signature verification, API-key enforcement, CORS and input bounds. The frontend job runs `tsc --noEmit` and `next build`.
+487 tests across 54 modules, run on every push via GitHub Actions (badge above, with a PostgreSQL 16 service container). The suite never runs against the configured database: it derives and creates a separate `*_test` database (or uses `TEST_DATABASE_URL`). `tests/test_security_audit_overhaul.py` covers webhook signature verification, API-key enforcement, CORS and input bounds. The frontend job runs `tsc --noEmit` and `next build`.
 
 ## 📏 Evaluation
 
